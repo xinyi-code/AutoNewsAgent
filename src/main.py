@@ -10,11 +10,14 @@ def bootstrap_env() -> None:
 
 def main() -> None:
     bootstrap_env()
-    logger.info("AutoNewsAgent starting...")
-    # Lazy imports to keep startup light
-    from src.workflows.news_flow import run_news_flow
+    logger.info("AutoNewsAgent starting via LangGraph...")
+    from src.workflows.graph import run_via_graph
 
-    run_news_flow()
+    media_id = run_via_graph(top_k=20)
+    if media_id:
+        logger.info(f"Draft created: {media_id}")
+    else:
+        logger.info("No draft created (missing credential or skipped)")
 
 
 if __name__ == "__main__":

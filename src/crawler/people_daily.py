@@ -7,8 +7,13 @@ from datetime import datetime
 from dateutil import tz
 from typing import List, Dict
 
+from src.config import config
+from src.filters.news_filters import parse_keywords, filter_by_keywords
+from src.storage.state import get_seen_urls, mark_seen_urls
+
 
 PEOPLE_DAILY_HOME = "https://www.people.com.cn/"
+PEOPLE_DAILY_HOME = "http://opinion.people.com.cn/GB/8213/420650/index.html"
 
 
 def fetch_homepage_html(timeout: int = 15) -> str:
@@ -18,6 +23,7 @@ def fetch_homepage_html(timeout: int = 15) -> str:
     }
     resp = requests.get(PEOPLE_DAILY_HOME, headers=headers, timeout=timeout)
     resp.raise_for_status()
+
     return resp.text
 
 
@@ -56,11 +62,71 @@ def extract_news_links(html: str) -> List[Dict[str, str]]:
     return deduped
 
 
+def fetch_article_snippet(url: str, timeout: int = 15, max_len: int = 600) -> str:
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        }
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "lxml")
+        # 通用正文选择器集合（尽量覆盖常见结构）
+        candidates = []
+        for sel in [
+            "div#rwb_zw p",
+            "div.article p",
+            "div#articleContent p",
+            "div.rm_txt_con p",
+            "article p",
+            "p",
+        ]:
+            ps = soup.select(sel)
+            if ps and len(ps) >= 3:
+                candidates = ps
+                break
+        if not candidates:
+            candidates = soup.find_all("p")
+        texts = []
+        for p in candidates:
+            t = (p.get_text() or "").strip()
+            if len(t) < 8:
+                continue
+            # 过滤常见导航/版权等
+            if any(x in t for x in ["人民网版权所有", "人民日报社", "责任编辑", "点击进入", "热点推荐"]):
+                continue
+            texts.append(t)
+            if sum(len(x) for x in texts) >= max_len:
+                break
+        snippet = "\n".join(texts)
+        return snippet[:max_len]
+    except Exception:
+        logger.exception(f"fetch_article_snippet failed for {url}")
+        return ""
+
+
 def get_today_news_list() -> List[Dict[str, str]]:
-    """获取当天新闻列表（粗粒度，MVP）。
-    说明：人民日报官网结构复杂，MVP先从首页抓取足量候选新闻，后续可针对频道页做扩展。
+    """获取当天新闻列表（粗粒度，MVP），并进行配置化过滤与增量去重。
     """
     html = fetch_homepage_html()
     links = extract_news_links(html)
-    # MVP 暂不按日期严格过滤；后续可进入详情页解析日期再过滤
+
+    # 栏目/关键词过滤
+    if config.filter_enabled:
+        include = parse_keywords(config.filter_include_keywords)
+        exclude = parse_keywords(config.filter_exclude_keywords)
+        before = len(links)
+        links = filter_by_keywords(links, include, exclude)
+        logger.info(f"Filter enabled: {before} -> {len(links)} after keyword filtering")
+
+    # 增量去重（按URL）
+    if config.incremental_enabled:
+        seen_urls = set(get_seen_urls())
+        before = len(links)
+        links = [it for it in links if it["url"] not in seen_urls]
+        after = len(links)
+        logger.info(f"Incremental dedup: {before} -> {after} new items")
+        # 将本次新URL标记为已见
+        mark_seen_urls([it["url"] for it in links])
+
     return links

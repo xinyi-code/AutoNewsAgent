@@ -3,6 +3,7 @@ from __future__ import annotations
 from loguru import logger
 from typing import Optional, Dict, Any
 from wechatpy import WeChatClient
+from wechatpy.exceptions import WeChatClientException
 from src.config import config
 
 
@@ -47,6 +48,15 @@ class WeChatDraftPublisher:
             media_id = resp.get("media_id")
             logger.info(f"WeChat draft created: {media_id}")
             return media_id
+        except WeChatClientException as e:
+            code = getattr(e, "errcode", None)
+            msg = str(e)
+            if code == 40164 or "40164" in msg or "invalid ip" in msg.lower():
+                logger.error("微信接口报错 40164：当前出口IP未加入公众号后台IP白名单。请前往 mp.weixin.qq.com -> 开发 -> 基本配置 -> IP白名单，添加本机公网IP（仅支持IPv4）。")
+                logger.error("提示：本机公网IP可在 PowerShell 执行 'curl -s ifconfig.me' 获取；若使用代理/云主机，请添加其固定出口IP。")
+                return None
+            logger.exception("Failed to create WeChat draft")
+            return None
         except Exception:
             logger.exception("Failed to create WeChat draft")
             return None

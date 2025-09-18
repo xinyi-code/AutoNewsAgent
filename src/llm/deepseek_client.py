@@ -13,8 +13,6 @@ VENDOR_DEFAULTS = {
         "model": "deepseek-chat",
     },
     "qwen": {
-        # For Qwen on SiliconFlow/OpenAI-compatible providers, base and model set via env
-        # Example model: qwen2.5-72b-instruct or qwen-plus
         "base": "",
         "model": "qwen-plus",
     },
@@ -57,18 +55,32 @@ def _get_model_name() -> str:
 
 def _build_prompt(items: List[Dict[str, str]]) -> str:
     lines = [
-        "你是资深时政编辑，基于人民日报当天新闻，输出‘简报+解读’。",
-        "要求：",
-        "1) 简报：用条目列出关键信息，每条14-30字，覆盖主要主题。",
-        "2) 解读：总结趋势/意义/影响，避免主观臆测，保持客观克制。",
-        "3) 语言：中文，简洁、克制、信息密度高。",
-        "4) 不包含图片。",
-        "5) 文末给出‘今日关注要点’3-5条。",
-        "\n以下为候选新闻（标题与链接）：",
+        "你是资深时政编辑，基于人民日报当天新闻生成‘专业时政简报+深度解读’。",
+        "严格要求：",
+        "- 简报：以要点列出事实，避免形容词堆砌，每条18-40字；",
+        "- 解读：从政策背景、现实影响、风险点、趋势四个维度展开；",
+        "- 逻辑结构：标题>导语>简报>解读>今日关注要点；",
+        "- 文风：客观、克制、信息密度高，不主观臆测，不带情绪；",
+        "- 引用：不直接复制原文长句，必要时做意译；",
+        "- 输出中文，不包含图片；",
+        "\n【候选新闻（标题/链接/片段）】",
     ]
     for idx, it in enumerate(items, start=1):
-        lines.append(f"{idx}. {it.get('title','').strip()} - {it.get('url','')}")
-    lines.append("\n请生成：先‘简报’，后‘解读’，最后‘今日关注要点’。")
+        title = (it.get('title','') or '').strip()
+        url = it.get('url','')
+        snip = (it.get('snippet','') or '').strip()
+        if snip:
+            lines.append(f"{idx}. {title} | {url}\n片段：{snip}")
+        else:
+            lines.append(f"{idx}. {title} | {url}")
+    lines.append(
+        "\n请生成结构化输出：\n"
+        "# 标题（不超过20字）\n"
+        "【导语】2-3句，总结今日大势\n"
+        "【简报】5-10条要点\n"
+        "【解读】政策背景/影响/风险/趋势\n"
+        "【今日关注要点】3-5条\n"
+    )
     return "\n".join(lines)
 
 
@@ -81,9 +93,16 @@ def summarize_news_brief(items: List[Dict[str, str]]) -> str:
     # If no key at all, return a mock
     _, api_key, _, model = _resolve_llm_settings()
     if not api_key:
-        return "【简报（示例）】\n- 示例新闻1\n- 示例新闻2\n\n【解读】\n- 示例解读要点\n\n【今日关注要点】\n- 示例要点1\n- 示例要点2"
+        return (
+            "# 标题\n人民日报今日简报（示例）\n\n"
+            "【导语】示例导语\n\n"
+            "【简报】\n- 示例新闻1\n- 示例新闻2\n\n"
+            "【解读】\n- 示例解读要点\n\n"
+            "【今日关注要点】\n- 示例要点1\n- 示例要点2"
+        )
 
     client = _get_client()
+    model = _get_model_name()
     try:
         completion = client.chat.completions.create(
             model=model,
@@ -92,7 +111,7 @@ def summarize_news_brief(items: List[Dict[str, str]]) -> str:
                 {"role": "user", "content": prompt},
             ],
             temperature=0.3,
-            max_tokens=1200,
+            max_tokens=1600,
         )
         return (completion.choices[0].message.content or "").strip()
     except Exception:
